@@ -1,5 +1,5 @@
 """
-Webcam acquisition, preprocessing, and FPS monitoring module.
+Webcam acquisition, HD display scaling, lightweight inference preprocessing, and FPS monitoring.
 """
 
 import time
@@ -8,11 +8,18 @@ import numpy as np
 
 
 class WebcamStream:
-    """Manages OpenCV VideoCapture with graceful error handling and FPS tracking."""
+    """Manages OpenCV VideoCapture at HD resolution while providing a scaled RGB frame for CPU inference."""
 
-    def __init__(self, camera_index: int = 0, target_width: int = 640, flip_horizontal: bool = True):
+    def __init__(
+        self,
+        camera_index: int = 0,
+        capture_width: int = 1280,
+        capture_height: int = 720,
+        inference_width: int = 640,
+        flip_horizontal: bool = True,
+    ):
         self.camera_index = camera_index
-        self.target_width = target_width
+        self.inference_width = inference_width
         self.flip_horizontal = flip_horizontal
         self.cap = cv2.VideoCapture(self.camera_index)
 
@@ -22,15 +29,19 @@ class WebcamStream:
                 "Verify camera permissions and ensure no other application is using it."
             )
 
+        # Request widescreen HD resolution from camera driver for sharp fullscreen display
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, capture_width)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, capture_height)
+
         self._prev_time = time.monotonic()
         self._fps = 0.0
 
     def read(self) -> tuple[bool, np.ndarray | None, np.ndarray | None, float]:
         """
-        Captures a frame, resizes it for CPU efficiency, and converts BGR to RGB.
+        Captures a full-resolution BGR frame for display and a resized RGB frame for inference.
 
         Returns:
-            (success, bgr_frame, rgb_frame, current_fps)
+            (success, display_bgr_frame, inference_rgb_frame, current_fps)
         """
         ret, frame = self.cap.read()
         if not ret or frame is None:
@@ -39,14 +50,16 @@ class WebcamStream:
         if self.flip_horizontal:
             frame = cv2.flip(frame, 1)
 
-        # Resize maintaining aspect ratio if wider than target_width
+        # Create a smaller RGB frame for MediaPipe so CPU throughput stays high
         h, w = frame.shape[:2]
-        if w > self.target_width:
-            scale = self.target_width / float(w)
-            new_h = int(h * scale)
-            frame = cv2.resize(frame, (self.target_width, new_h), interpolation=cv2.INTER_AREA)
+        if w > self.inference_width:
+            scale = self.inference_width / float(w)
+            inf_h = int(h * scale)
+            inf_bgr = cv2.resize(frame, (self.inference_width, inf_h), interpolation=cv2.INTER_AREA)
+        else:
+            inf_bgr = frame
 
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        rgb_frame = cv2.cvtColor(inf_bgr, cv2.COLOR_BGR2RGB)
 
         # Exponential moving average for smooth FPS readout
         now = time.monotonic()

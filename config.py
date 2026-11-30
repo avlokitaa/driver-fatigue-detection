@@ -12,10 +12,13 @@ class AppConfig:
     # Base directory
     BASE_DIR: Path = Path(__file__).resolve().parent
 
-    # Camera settings
+    # Camera & Window settings
     CAMERA_INDEX: int = 0
-    FRAME_WIDTH: int = 640
+    CAPTURE_WIDTH: int = 1280          # Crisp 16:9 HD display resolution for fullscreen
+    CAPTURE_HEIGHT: int = 720
+    INFERENCE_WIDTH: int = 640         # Downscaled width for fast CPU MediaPipe inference
     FLIP_HORIZONTAL: bool = True
+    START_FULLSCREEN: bool = False
 
     # MediaPipe Face Landmarker (Tasks API) settings
     FACE_LANDMARKER_MODEL_PATH: Path = BASE_DIR / "models" / "face_landmarker.task"
@@ -35,15 +38,15 @@ class AppConfig:
     MOUTH_LEFT_INDEX: int = 78
     MOUTH_RIGHT_INDEX: int = 308
 
-    # Detection thresholds (starting values; calibrate per user/camera angle)
-    EAR_THRESHOLD: float = 0.22
-    MOR_THRESHOLD: float = 0.55
+    # Detection thresholds (tuned for responsive yawn & eye detection)
+    EAR_THRESHOLD: float = 0.23
+    MOR_THRESHOLD: float = 0.46
 
     # Temporal conditions (in seconds, independent of FPS fluctuations)
-    EYE_CLOSED_SECONDS: float = 1.8       # Prolonged closure duration for drowsiness alert
-    YAWN_MIN_SECONDS: float = 2.0         # Minimum duration to distinguish yawn from speech
+    EYE_CLOSED_SECONDS: float = 1.5       # Prolonged closure duration for drowsiness alert
+    YAWN_MIN_SECONDS: float = 1.0         # Minimum duration to catch yawns quickly without speech triggers
     YAWN_WINDOW_SECONDS: float = 180.0    # Rolling window (3 minutes) for repeated yawns
-    YAWN_COUNT_THRESHOLD: int = 3         # Number of yawns within window to trigger alert
+    YAWN_COUNT_THRESHOLD: int = 2         # Number of yawns within window to trigger alert
     RECOVERY_SECONDS: float = 0.5         # Sustained normal state required to clear alarm
 
     # Audio settings

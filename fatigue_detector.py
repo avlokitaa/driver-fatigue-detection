@@ -13,12 +13,13 @@ class FatigueStatus:
     face_detected: bool
     ear: float
     mor: float
-    eye_state: str          # "OPEN" | "CLOSED" | "N/A"
-    mouth_state: str        # "NORMAL" | "YAWNING" | "N/A"
+    eye_state: str            # "OPEN" | "CLOSED" | "N/A"
+    mouth_state: str          # "NORMAL" | "YAWNING" | "N/A"
     yawns_in_window: int
-    overall_status: str     # "NORMAL" | "WARNING" | "DROWSINESS ALERT" | "NO FACE"
+    overall_status: str       # "NORMAL" | "WARNING" | "DROWSINESS ALERT" | "NO FACE"
     banner_message: str
     alarm_active: bool
+    yawn_alarm_active: bool   # True when yawn alarm requires user acknowledgment
 
 
 class FatigueDetector:
@@ -26,12 +27,12 @@ class FatigueDetector:
 
     def __init__(
         self,
-        ear_threshold: float = 0.22,
-        mor_threshold: float = 0.55,
-        eye_closed_seconds: float = 1.8,
-        yawn_min_seconds: float = 2.0,
+        ear_threshold: float = 0.23,
+        mor_threshold: float = 0.46,
+        eye_closed_seconds: float = 1.5,
+        yawn_min_seconds: float = 1.0,
         yawn_window_seconds: float = 180.0,
-        yawn_count_threshold: int = 3,
+        yawn_count_threshold: int = 2,
         recovery_seconds: float = 0.5,
     ):
         self.ear_threshold = ear_threshold
@@ -49,8 +50,21 @@ class FatigueDetector:
         self._yawn_timestamps: deque[float] = deque()
 
         self._alarm_active: bool = False
+        self._yawn_alarm_latched: bool = False
         self._normal_since: float | None = None
         self._recent_yawn_banner_until: float = 0.0
+
+    def acknowledge_alarm(self) -> None:
+        """Called when the user clicks 'I'm Awake' to dismiss the yawn alarm."""
+        self._yawn_alarm_latched = False
+        self._yawn_timestamps.clear()
+        self._yawn_start = None
+        self._yawn_counted_for_current_open = False
+        self._recent_yawn_banner_until = 0.0
+        self._normal_since = None
+        # Only stop the alarm immediately if eyes are not currently triggering an alert
+        if self._eye_closed_start is None:
+            self._alarm_active = False
 
     def update(self, ear: float | None, mor: float | None, now: float | None = None) -> FatigueStatus:
         """
@@ -60,9 +74,10 @@ class FatigueDetector:
         """
         current_time = time.monotonic() if now is None else now
 
-        # Prune expired yawns outside the rolling time window
-        while self._yawn_timestamps and (current_time - self._yawn_timestamps[0]) > self.yawn_window_seconds:
-            self._yawn_timestamps.popleft()
+        # Prune expired yawns outside the rolling time window (unless yawn alarm is awaiting acknowledgment)
+        if not self._yawn_alarm_latched:
+            while self._yawn_timestamps and (current_time - self._yawn_timestamps[0]) > self.yawn_window_seconds:
+                self._yawn_timestamps.popleft()
 
         # Handle missing face gracefully
         if ear is None or mor is None:
@@ -76,9 +91,10 @@ class FatigueDetector:
                 eye_state="N/A",
                 mouth_state="N/A",
                 yawns_in_window=len(self._yawn_timestamps),
-                overall_status="NO FACE",
-                banner_message="NO FACE DETECTED",
-                alarm_active=self._alarm_active,
+                overall_status="DROWSINESS ALERT" if self._yawn_alarm_latched else "NO FACE",
+                banner_message="YAWN ALARM - CONFIRM YOU ARE AWAKE" if self._yawn_alarm_latched else "NO FACE DETECTED",
+                alarm_active=self._alarm_active or self._yawn_alarm_latched,
+                yawn_alarm_active=self._yawn_alarm_latched,
             )
 
         # 1. Eye closure evaluation
@@ -112,25 +128,22 @@ class FatigueDetector:
             self._yawn_counted_for_current_open = False
 
         yawns_count = len(self._yawn_timestamps)
-        repeated_yawning = yawns_count >= self.yawn_count_threshold
+        if yawns_count >= self.yawn_count_threshold:
+            self._yawn_alarm_latched = True
 
         # 3. Alarm triggering & hysteresis recovery
-        raw_alert_condition = prolonged_eye_closure or repeated_yawning
+        raw_alert_condition = prolonged_eye_closure or self._yawn_alarm_latched
 
         if raw_alert_condition:
             self._alarm_active = True
             self._normal_since = None
         elif self._alarm_active:
-            # Require sustained normal behavior before silencing alarm
+            # Require sustained normal behavior before silencing eye-closure alarm
             if self._normal_since is None:
                 self._normal_since = current_time
             elif (current_time - self._normal_since) >= self.recovery_seconds:
                 self._alarm_active = False
                 self._normal_since = None
-                # Clear yawn history after repeated-yawn alert resolves to avoid immediate re-trigger
-                if repeated_yawning:
-                    self._yawn_timestamps.clear()
-                    yawns_count = 0
 
         # 4. Determine overall status and banner text
         if self._alarm_active:
@@ -156,4 +169,5 @@ class FatigueDetector:
             overall_status=overall_status,
             banner_message=banner_message,
             alarm_active=self._alarm_active,
+            yawn_alarm_active=self._yawn_alarm_latched,
         )
