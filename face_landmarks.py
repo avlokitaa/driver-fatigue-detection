@@ -1,6 +1,6 @@
 """
-MediaPipe Tasks Face Landmarker wrapper for extracting 2D pixel coordinates of eyes and mouth.
-Compatible with Python 3.13 and MediaPipe >= 0.10.30.
+MediaPipe Tasks Face Landmarker wrapper for extracting 2D pixel coordinates
+of eyes, mouth, and vertical head-pitch landmarks on Python 3.13.
 """
 
 from dataclasses import dataclass
@@ -20,6 +20,9 @@ class FacialLandmarks:
     mouth_bottom: np.ndarray  # Shape (2,)
     mouth_left: np.ndarray    # Shape (2,)
     mouth_right: np.ndarray   # Shape (2,)
+    forehead: np.ndarray      # Shape (2,)
+    nose_tip: np.ndarray      # Shape (2,)
+    chin: np.ndarray          # Shape (2,)
 
 
 class FaceLandmarkDetector:
@@ -34,6 +37,9 @@ class FaceLandmarkDetector:
         mouth_bottom_idx: int,
         mouth_left_idx: int,
         mouth_right_idx: int,
+        forehead_idx: int = 10,
+        nose_tip_idx: int = 1,
+        chin_idx: int = 152,
         max_num_faces: int = 1,
         min_detection_confidence: float = 0.5,
         min_tracking_confidence: float = 0.5,
@@ -52,6 +58,9 @@ class FaceLandmarkDetector:
         self.mouth_bottom_idx = mouth_bottom_idx
         self.mouth_left_idx = mouth_left_idx
         self.mouth_right_idx = mouth_right_idx
+        self.forehead_idx = forehead_idx
+        self.nose_tip_idx = nose_tip_idx
+        self.chin_idx = chin_idx
         self._last_timestamp_ms: int = -1
 
         base_options = mp_python.BaseOptions(
@@ -71,7 +80,6 @@ class FaceLandmarkDetector:
         self._landmarker = vision.FaceLandmarker.create_from_options(options)
 
     def _next_timestamp_ms(self) -> int:
-        """Returns a strictly monotonically increasing timestamp in milliseconds."""
         now_ms = int(time.monotonic() * 1000)
         if now_ms <= self._last_timestamp_ms:
             now_ms = self._last_timestamp_ms + 1
@@ -79,17 +87,11 @@ class FaceLandmarkDetector:
         return now_ms
 
     def detect(self, rgb_frame: np.ndarray) -> FacialLandmarks | None:
-        """
-        Processes an RGB frame and returns pixel coordinates for target landmarks.
-        Returns None if no face is detected.
-        """
         h, w = rgb_frame.shape[:2]
         contiguous_rgb = np.ascontiguousarray(rgb_frame)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=contiguous_rgb)
 
-        timestamp_ms = self._next_timestamp_ms()
-        results = self._landmarker.detect_for_video(mp_image, timestamp_ms)
-
+        results = self._landmarker.detect_for_video(mp_image, self._next_timestamp_ms())
         if not results.face_landmarks:
             return None
 
@@ -109,9 +111,11 @@ class FaceLandmarkDetector:
             mouth_bottom=to_pixel(self.mouth_bottom_idx),
             mouth_left=to_pixel(self.mouth_left_idx),
             mouth_right=to_pixel(self.mouth_right_idx),
+            forehead=to_pixel(self.forehead_idx),
+            nose_tip=to_pixel(self.nose_tip_idx),
+            chin=to_pixel(self.chin_idx),
         )
 
     def close(self) -> None:
-        """Frees MediaPipe FaceLandmarker resources."""
         if self._landmarker is not None:
             self._landmarker.close()
