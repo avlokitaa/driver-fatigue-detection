@@ -15,8 +15,8 @@ class FatigueStatus:
     ear: float
     mor: float
     pitch: float
-    perclos: float                 # Percentage of eye closure over rolling 60s window
-    brightness: float              # Mean ambient luminance (0-255)
+    perclos: float                 # Percentage of slow eye closure over rolling 60s window
+    brightness: float
     eye_state: str                 # "OPEN" | "CLOSED" | "N/A"
     mouth_state: str               # "NORMAL" | "YAWNING" | "N/A"
     head_state: str                # "UPRIGHT" | "NODDING" | "N/A"
@@ -79,6 +79,7 @@ class FatigueDetector:
         self._yawn_counted_for_current_open: bool = False
         self._yawn_timestamps: deque[float] = deque()
         self._perclos_samples: deque[tuple[float, bool]] = deque()
+        self._first_valid_face_time: float | None = None
 
         # Alarm & driver state flags
         self._alarm_active: bool = False
@@ -109,11 +110,13 @@ class FatigueDetector:
         return self._low_light_alert_active
 
     def start_calibration(self) -> None:
-        """Starts a 3-second baseline calibration for the current driver."""
+        """Starts a 3-second baseline calibration and clears stale PERCLOS buffers."""
         self._calibrating_until = time.monotonic() + self.calibration_seconds
         self._cal_ear_samples.clear()
         self._cal_mor_samples.clear()
         self._cal_pitch_samples.clear()
+        self._perclos_samples.clear()
+        self._first_valid_face_time = None
         self._no_face_alert_active = False
         self._no_face_start = None
         self._is_standby = False
@@ -130,6 +133,8 @@ class FatigueDetector:
         self._eye_closed_start = None
         self._head_nod_start = None
         self._yawn_start = None
+        self._perclos_samples.clear()
+        self._first_valid_face_time = None
         self.acknowledge_alarm()
         self._alarm_active = False
 
@@ -138,6 +143,8 @@ class FatigueDetector:
         self._is_standby = False
         self._no_face_alert_active = False
         self._no_face_start = None
+        self._perclos_samples.clear()
+        self._first_valid_face_time = None
         self._waiting_for_face_to_calibrate = True
         self._alarm_active = False
 
@@ -146,11 +153,15 @@ class FatigueDetector:
         self._is_standby = False
         self._no_face_alert_active = False
         self._no_face_start = None
+        self._perclos_samples.clear()
+        self._first_valid_face_time = None
 
     def acknowledge_alarm(self) -> None:
-        """Dismisses the yawn alarm when the user confirms they are awake."""
+        """Dismisses the yawn alarm and resets PERCLOS when the user confirms they are awake."""
         self._yawn_alarm_latched = False
         self._yawn_timestamps.clear()
+        self._perclos_samples.clear()
+        self._first_valid_face_time = None
         self._yawn_start = None
         self._yawn_counted_for_current_open = False
         self._recent_yawn_banner_until = 0.0
@@ -173,7 +184,6 @@ class FatigueDetector:
 
     def _evaluate_lighting(self, brightness: float, current_time: float) -> None:
         """Checks ambient brightness and activates low-light alert + auto screen flash if too dark."""
-        # Add hysteresis (+12) once flash is active so screen glow doesn't cause rapid on/off flicker
         effective_threshold = (
             self.low_light_threshold + 12.0 if self._low_light_alert_active else self.low_light_threshold
         )
@@ -201,7 +211,6 @@ class FatigueDetector:
             while self._yawn_timestamps and (current_time - self._yawn_timestamps[0]) > self.yawn_window_seconds:
                 self._yawn_timestamps.popleft()
 
-        # Evaluate ambient lighting unless parked in STANDBY
         if not self._is_standby:
             self._evaluate_lighting(brightness, current_time)
         else:
@@ -394,23 +403,36 @@ class FatigueDetector:
                     self.mor_threshold = round(max(0.35, min(0.65, base_mor + 0.30)), 3)
                     self.head_pitch_threshold = round(max(0.55, min(0.75, base_pitch + 0.09)), 3)
                 self._calibrating_until = None
+                self._perclos_samples.clear()
+                self._first_valid_face_time = current_time
 
-        # 1. Eye closure & PERCLOS evaluation
+        if self._first_valid_face_time is None:
+            self._first_valid_face_time = current_time
+
+        # 1. Eye closure & PERCLOS evaluation (ignores normal quick blinks < 0.4s)
         is_eye_closed = ear < self.ear_threshold
-        self._perclos_samples.append((current_time, is_eye_closed))
-        perclos = self._compute_perclos(current_time)
-        high_perclos = len(self._perclos_samples) >= 30 and perclos >= self.perclos_alert_percent
-
         prolonged_eye_closure = False
+        is_slow_closure = False
+
         if is_eye_closed:
             eye_state = "CLOSED"
             if self._eye_closed_start is None:
                 self._eye_closed_start = current_time
-            elif (current_time - self._eye_closed_start) >= self.eye_closed_seconds:
+            closed_duration = current_time - self._eye_closed_start
+            if closed_duration >= 0.4:
+                is_slow_closure = True
+            if closed_duration >= self.eye_closed_seconds:
                 prolonged_eye_closure = True
         else:
             eye_state = "OPEN"
             self._eye_closed_start = None
+
+        self._perclos_samples.append((current_time, is_slow_closure))
+        perclos = self._compute_perclos(current_time)
+
+        # Require at least 10 seconds of active tracking before PERCLOS can trigger an alert
+        warmed_up = (current_time - self._first_valid_face_time) >= 10.0
+        high_perclos = warmed_up and len(self._perclos_samples) >= 100 and perclos >= self.perclos_alert_percent
 
         # 2. Head-nod (pitch drop) evaluation
         prolonged_head_nod = False
